@@ -5,7 +5,7 @@
 
 setopt no_unset
 
-readonly VERSION="1.0.0"
+readonly VERSION="1.1.0"
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -14,14 +14,19 @@ _muz_usage() {
 Usage: muz <command> [args]
 
 Commands:
-  bpm <bpm>                  Release times for compressor at given BPM
-  scale <note> <scale>       Note frequencies for a scale (all octaves or specific)
-  scale <note> <scale> <oct> Frequencies for a specific octave (0–8)
+  bpm <bpm>                   Release times for compressor at given BPM
+  scale <note> <scale>        Note frequencies for a scale (all octaves)
+  scale <note> <scale> <oct>  Frequencies for a specific octave (0–8)
+  chord <note> <type>         Notes and frequencies for a chord (octave 4)
+  chord <note> <type> <oct>   Chord at a specific octave (0–8)
 
 Scale types:
   major, minor, dorian, phrygian, lydian, mixolydian, locrian
   harmonic-minor, melodic-minor, pentatonic, minor-pentatonic
   blues, whole-tone, diminished, chromatic
+
+Chord types:
+  maj, min, 7, maj7, min7, dim, aug, sus2, sus4, dim7, m7b5
 
 Options:
   -v, --version   Show version
@@ -32,6 +37,9 @@ Examples:
   muz scale A minor
   muz scale C major 4
   muz scale Eb dorian 3
+  muz chord C maj
+  muz chord Bb min7
+  muz chord F# maj7 3
 HELP
 }
 
@@ -70,7 +78,7 @@ _muz_bpm() {
 
   echo ""
   printf "${c_dim}BPM: %s${c_rst}\n" "$bpm"
-  printf "${c_dim}1 beat = %s ms${c_rst}\n\n" "$(echo "scale=1; $beat_ms" | bc)"
+  printf "${c_dim}1 beat = %.1f ms${c_rst}\n\n" "$beat_ms"
 
   # header
   local col1=10 col2=10 col3=32
@@ -133,9 +141,30 @@ _muz_note_to_semitone() {
 }
 
 _muz_semitone_to_name() {
-  local s=$1
-  local names=(C "C#" D "D#" E F "F#" G "G#" A "A#" B)
+  local s=$1 use_flats=${2:-0}
+  if (( use_flats )); then
+    local -a names; names=(C Db D Eb E F Gb G Ab A Bb B)
+  else
+    local -a names; names=(C "C#" D "D#" E F "F#" G "G#" A "A#" B)
+  fi
   echo "${names[$(( s + 1 ))]}"
+}
+
+_muz_use_flats() {
+  # returns 1 if this root+scale should use flat enharmonics
+  local root_semi=$1 scale=$2 root_has_flat=$3
+  # if the root note itself is a flat, always use flats
+  (( root_has_flat )) && echo 1 && return
+  # key-signature rules for natural roots
+  case "${scale:l}" in
+    major|lydian|mixolydian|pentatonic)
+      [[ $root_semi == 5 ]] && echo 1 && return ;;       # F major family
+    minor|dorian|phrygian|locrian|harmonic-minor|melodic-minor|minor-pentatonic|blues)
+      case $root_semi in
+        0|2|5|7) echo 1; return ;;                        # C D F G minor family
+      esac ;;
+  esac
+  echo 0
 }
 
 _muz_scale_intervals() {
@@ -190,9 +219,10 @@ _muz_scale() {
     echo "Unknown scale: $scale_name"; return 1
   fi
 
-  # display root name (preserve original flat/sharp input)
-  local root_display="${root_raw:gs/B/#/}"
-  [[ "$root_display" =~ '#' ]] || root_display="${root_raw}"
+  local root_display="$root_raw"
+  local root_has_flat=0
+  [[ "$root_raw" == *b* ]] && root_has_flat=1
+  local use_flats=$(_muz_use_flats "$root_semi" "$scale_name" "$root_has_flat")
 
   echo ""
   printf "${c_dim}Scale: %s %s${c_rst}\n\n" "$root_display" "$scale_name"
@@ -220,7 +250,7 @@ _muz_scale() {
       [[ $midi -lt 0 || $midi -gt 127 ]] && continue
 
       local freq=$(_muz_freq $semi $actual_oct)
-      local note_name=$(_muz_semitone_to_name $semi)
+      local note_name=$(_muz_semitone_to_name $semi $use_flats)
 
       # highlight root note
       local row_color="" row_rst=""
@@ -235,12 +265,108 @@ _muz_scale() {
   echo ""
 }
 
+# ── chord → notes ────────────────────────────────────────────────────────────
+
+_muz_chord_intervals() {
+  case "${1:l}" in
+    maj|major)    echo "0 4 7" ;;
+    min|minor)    echo "0 3 7" ;;
+    7|dom7)       echo "0 4 7 10" ;;
+    maj7)         echo "0 4 7 11" ;;
+    min7)         echo "0 3 7 10" ;;
+    dim|dim3)     echo "0 3 6" ;;
+    aug)          echo "0 4 8" ;;
+    sus2)         echo "0 2 7" ;;
+    sus4)         echo "0 5 7" ;;
+    dim7)         echo "0 3 6 9" ;;
+    m7b5|halfdim) echo "0 3 6 10" ;;
+    *)            echo "" ;;
+  esac
+}
+
+_muz_chord_symbol() {
+  local root=$1 type=$2
+  case "${type:l}" in
+    maj|major)    echo "${root}" ;;
+    min|minor)    echo "${root}m" ;;
+    7|dom7)       echo "${root}7" ;;
+    maj7)         echo "${root}maj7" ;;
+    min7)         echo "${root}m7" ;;
+    dim|dim3)     echo "${root}°" ;;
+    aug)          echo "${root}+" ;;
+    sus2)         echo "${root}sus2" ;;
+    sus4)         echo "${root}sus4" ;;
+    dim7)         echo "${root}°7" ;;
+    m7b5|halfdim) echo "${root}ø" ;;
+    *)            echo "${root}" ;;
+  esac
+}
+
+_muz_chord() {
+  local root_raw=$1 chord_type=$2 octave=${3:-4}
+
+  if [[ -z "$root_raw" || -z "$chord_type" ]]; then
+    echo "Usage: muz chord <note> <type> [octave]"; return 1
+  fi
+
+  local c_dim=$'\033[2m' c_yel=$'\033[33m' c_rst=$'\033[0m'
+
+  root_raw="${root_raw[1]:u}${root_raw[2,-1]:l}"
+  local root_lookup="${root_raw:gs/b/B/}"
+  local root_semi=$(_muz_note_to_semitone "$root_lookup")
+  if [[ "$root_semi" == "-1" ]]; then
+    echo "Unknown note: $root_raw"; return 1
+  fi
+
+  local intervals=($(_muz_chord_intervals "$chord_type"))
+  if [[ ${#intervals} -eq 0 ]]; then
+    echo "Unknown chord type: $chord_type"; return 1
+  fi
+
+  local root_has_flat=0
+  [[ "$root_raw" == *b* ]] && root_has_flat=1
+  local use_flats=$root_has_flat
+
+  local root_display="$root_raw"
+  local symbol=$(_muz_chord_symbol "$root_display" "$chord_type")
+
+  echo ""
+  printf "${c_dim}Chord: %s %s  (%s)${c_rst}\n\n" "$root_display" "$chord_type" "$symbol"
+
+  local col_note=6 col_oct=5 col_freq=10 col_midi=6
+  printf "${c_dim}%-${col_note}s  %-${col_oct}s  %-${col_freq}s  %s${c_rst}\n" \
+    "NOTE" "OCT" "FREQ (Hz)" "MIDI"
+  printf '%*s\n' $(( col_note + col_oct + col_freq + col_midi + 6 )) '' | tr ' ' '-'
+
+  for interval in "${intervals[@]}"; do
+    local semi=$(( (root_semi + interval) % 12 ))
+    local octave_offset=$(( (root_semi + interval) / 12 ))
+    local actual_oct=$(( octave + octave_offset ))
+
+    local midi=$(( actual_oct * 12 + semi + 12 ))
+    [[ $midi -lt 0 || $midi -gt 127 ]] && continue
+
+    local freq=$(_muz_freq $semi $actual_oct)
+    local note_name=$(_muz_semitone_to_name $semi $use_flats)
+
+    local row_color="" row_rst=""
+    if (( semi == root_semi )); then
+      row_color=$c_yel; row_rst=$c_rst
+    fi
+
+    printf "${row_color}%-${col_note}s  %-${col_oct}s  %9.2f Hz  %s${row_rst}\n" \
+      "$note_name" "$actual_oct" "$freq" "$midi"
+  done
+  echo ""
+}
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 muz() {
   case "${1:-}" in
     bpm)        shift; _muz_bpm "$@" ;;
     scale)      shift; _muz_scale "$@" ;;
+    chord)      shift; _muz_chord "$@" ;;
     -v|--version) echo "muz $VERSION" ;;
     -h|--help|"") _muz_usage ;;
     *) echo "Unknown command: $1"; echo ""; _muz_usage; return 1 ;;
