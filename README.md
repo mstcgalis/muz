@@ -76,7 +76,3 @@ Prints note names, frequencies (Hz), and MIDI numbers for a scale. Root notes ar
 
 - zsh
 - `bc` (included on macOS)
-
-## License
-
-MIT
