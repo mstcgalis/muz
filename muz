@@ -195,7 +195,8 @@ _muz_freq() {
   local semitone=$1 octave=$2
   # steps from A4
   local steps=$(( (octave - 4) * 12 + semitone - 9 ))
-  echo "scale=2; 440 * e(($steps * l(2)) / 12)" | bc -l
+  # full precision for e(), then round to 2 decimals
+  echo "f = 440 * e(($steps * l(2)) / 12); scale=2; (f + 0.005) / 1" | bc -l
 }
 
 _muz_scale() {
